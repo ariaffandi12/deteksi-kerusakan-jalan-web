@@ -1,6 +1,6 @@
 const state = {
   imageBase64: null,
-  selectedClass: null,
+  selectedClasses: [],
   groupType: "Dataset",
   roadAllowed: false,
   heuristic: null,
@@ -243,41 +243,92 @@ function analyzeImageHeuristic(imgEl) {
     gateReason = "Ditolak Gerbang Jalan: Pencahayaan terang terindikasi sebagai ruangan indoor atau objek non-jalan.";
   }
 
-  // Saran kelas heuristik (bukan model terlatih)
-  let sugClass = "Tidak Ada Kerusakan";
-  let conf = 45;
-  let reason = "Permukaan tampak relatif seragam; saran lemah sehingga tidak dipilih otomatis.";
+  // Evaluasi independen tiap kelas (multi-kelas: bisa mendeteksi >1 kelas sekaligus)
+  let bottomPuddle = 0;
+  for (let y = halfY; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+      const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      // Genangan air di lubang jalan: cerah/reflektif dengan saturasi rendah
+      if (sat < 0.24 && lum > 175) bottomPuddle++;
+    }
+  }
+  const puddleRatio = bottomPuddle / bottomTotal;
 
+  const detections = [];
   if (isRoad) {
-    if (darkRatio > 0.14 && edgeDensity > 0.08) {
-      sugClass = "D40";
-      conf = Math.min(78, Math.round(52 + darkRatio * 90));
-      reason = "Terdapat area gelap terkonsentrasi dengan tepi kontras (indikasi cekungan/lubang).";
-    } else if (edgeDensity > 0.16 && Math.abs(gxSum - gySum) / (gxSum + gySum + 1) < 0.15) {
-      sugClass = "D20";
-      conf = Math.min(76, Math.round(50 + edgeDensity * 110));
-      reason = "Kepadatan tepi tinggi di berbagai arah (indikasi retak kulit buaya).";
-    } else if (gxSum > gySum * 1.25 && edgeDensity > 0.06) {
-      sugClass = "D00";
-      conf = Math.min(74, Math.round(50 + ((gxSum - gySum) / (gxSum + gySum + 1)) * 60));
-      reason = "Dominasi gradien tepi vertikal/memanjang pada permukaan jalan.";
-    } else if (gySum > gxSum * 1.25 && edgeDensity > 0.06) {
-      sugClass = "D10";
-      conf = Math.min(74, Math.round(50 + ((gySum - gxSum) / (gxSum + gySum + 1)) * 60));
-      reason = "Dominasi gradien tepi horizontal/melintang pada permukaan jalan.";
-    } else if (edgeDensity < 0.05) {
-      sugClass = "Tidak Ada Kerusakan";
-      conf = 62;
-      reason = "Tekstur permukaan jalan cenderung rata dengan sedikit tepi retakan.";
+    // 1. D40 (Lubang / Genangan Lubang)
+    const potholeScore = darkRatio * 1.1 + puddleRatio * 0.9;
+    if ((darkRatio > 0.10 || puddleRatio > 0.08) && edgeDensity > 0.06) {
+      const conf = Math.min(84, Math.round(54 + potholeScore * 110));
+      detections.push({
+        cls: "D40",
+        conf,
+        reason: puddleRatio > 0.08
+          ? "Terdapat cekungan/genangan reflektif dengan tepi aspal kontras (indikasi lubang tergenang)."
+          : "Terdapat area gelap terkonsentrasi dengan tepi kontras (indikasi lubang).",
+      });
+    }
+
+    // 2. D20 (Retak Kulit Buaya)
+    if (edgeDensity > 0.13) {
+      const balance = 1 - Math.abs(gxSum - gySum) / (gxSum + gySum + 1);
+      if (balance > 0.72) {
+        const conf = Math.min(80, Math.round(50 + edgeDensity * 105));
+        detections.push({
+          cls: "D20",
+          conf,
+          reason: "Kepadatan tepi tinggi di berbagai arah (indikasi jaringan retak kulit buaya).",
+        });
+      }
+    }
+
+    // 3. D00 (Retak Memanjang)
+    if (gxSum > gySum * 1.22 && edgeDensity > 0.055) {
+      const conf = Math.min(76, Math.round(52 + ((gxSum - gySum) / (gxSum + gySum + 1)) * 65));
+      detections.push({
+        cls: "D00",
+        conf,
+        reason: "Dominasi gradien tepi vertikal/memanjang pada permukaan jalan.",
+      });
+    }
+
+    // 4. D10 (Retak Melintang)
+    if (gySum > gxSum * 1.22 && edgeDensity > 0.055) {
+      const conf = Math.min(76, Math.round(52 + ((gySum - gxSum) / (gxSum + gySum + 1)) * 65));
+      detections.push({
+        cls: "D10",
+        conf,
+        reason: "Dominasi gradien tepi horizontal/melintang pada permukaan jalan.",
+      });
+    }
+
+    // 5. Tidak Ada Kerusakan jika permukaan rata dan tidak ada kelas kerusakan terdeteksi
+    if (detections.length === 0 && edgeDensity < 0.05) {
+      detections.push({
+        cls: "Tidak Ada Kerusakan",
+        conf: 62,
+        reason: "Tekstur permukaan jalan cenderung rata dengan sedikit tepi retakan.",
+      });
     }
   }
 
-  return { isRoad, gateReason, sugClass, conf, reason };
+  detections.sort((a, b) => b.conf - a.conf);
+  const top = detections[0] || {
+    cls: "Tidak Ada Kerusakan",
+    conf: 45,
+    reason: "Permukaan tampak seragam atau ambigu; saran lemah sehingga tidak dipilih otomatis.",
+  };
+
+  return { isRoad, gateReason, detections, sugClass: top.cls, conf: top.conf, reason: top.reason };
 }
 
 function handleSelectedFile(file, fromCamera) {
   if (!file) return;
-  state.selectedClass = null;
+  state.selectedClasses = [];
   document.querySelectorAll(".cls-btn").forEach((b) => b.classList.remove("selected"));
 
   // Baca EXIF jika dari galeri, atau GPS perangkat jika kamera
@@ -317,12 +368,19 @@ function handleSelectedFile(file, fromCamera) {
       if (h.isRoad) {
         const hBox = $("heuristicBox");
         hBox.classList.remove("hidden");
-        const weak = h.conf < 60;
-        hBox.innerHTML =
-          `<strong>Saran Heuristik (Bukan Model AI Terlatih):</strong> ` +
-          `${weak ? "Keyakinan lemah (" + h.conf + "%) — pilih kelas manual." : h.sugClass + " (" + h.conf + "%)"}<br>` +
-          `<span class="note-text">Alasan: ${h.reason}</span>`;
-        if (!weak) selectClass(h.sugClass);
+        const strong = h.detections.filter((d) => d.conf >= 60);
+        if (strong.length > 0) {
+          const summaryStr = strong.map((d) => `${d.cls} (${d.conf}%)`).join(", ");
+          const reasonsStr = strong.map((d) => `${d.cls}: ${d.reason}`).join("<br>");
+          hBox.innerHTML =
+            `<strong>Saran Heuristik Multi-Kelas (Bukan Model AI Terlatih):</strong> ${summaryStr}<br>` +
+            `<span class="note-text">${reasonsStr}</span>`;
+          setSelectedClasses(strong.map((d) => d.cls));
+        } else {
+          hBox.innerHTML =
+            `<strong>Saran Heuristik (Bukan Model AI Terlatih):</strong> Keyakinan lemah (${h.conf}%) — pilih kelas manual.<br>` +
+            `<span class="note-text">Alasan: ${h.reason}</span>`;
+        }
       } else {
         $("heuristicBox").classList.add("hidden");
       }
@@ -336,22 +394,40 @@ function handleSelectedFile(file, fromCamera) {
 $("inputCamera").addEventListener("change", (e) => handleSelectedFile(e.target.files[0], true));
 $("inputGallery").addEventListener("change", (e) => handleSelectedFile(e.target.files[0], false));
 
-function selectClass(cls) {
-  state.selectedClass = cls;
-  state.groupType = cls === "Tidak Ada Kerusakan" ? "Pembanding" : "Dataset";
+function setSelectedClasses(clsList) {
+  state.selectedClasses = [...new Set(clsList)];
+  const isNormal = state.selectedClasses.length === 1 && state.selectedClasses[0] === "Tidak Ada Kerusakan";
+  state.groupType = isNormal ? "Pembanding" : "Dataset";
   document.querySelectorAll(".cls-btn").forEach((b) => {
-    b.classList.toggle("selected", b.dataset.cls === cls);
+    b.classList.toggle("selected", state.selectedClasses.includes(b.dataset.cls));
   });
   $("selectedGroupText").textContent = state.groupType;
   refreshSaveButton();
 }
 
+function toggleClass(cls) {
+  if (cls === "Tidak Ada Kerusakan") {
+    if (state.selectedClasses.includes("Tidak Ada Kerusakan")) {
+      setSelectedClasses([]);
+    } else {
+      setSelectedClasses(["Tidak Ada Kerusakan"]);
+    }
+    return;
+  }
+  const withoutNormal = state.selectedClasses.filter((c) => c !== "Tidak Ada Kerusakan");
+  if (withoutNormal.includes(cls)) {
+    setSelectedClasses(withoutNormal.filter((c) => c !== cls));
+  } else {
+    setSelectedClasses([...withoutNormal, cls]);
+  }
+}
+
 document.querySelectorAll(".cls-btn").forEach((btn) => {
-  btn.addEventListener("click", () => selectClass(btn.dataset.cls));
+  btn.addEventListener("click", () => toggleClass(btn.dataset.cls));
 });
 
 function refreshSaveButton() {
-  $("btnSaveCapture").disabled = !(state.imageBase64 && state.roadAllowed && state.selectedClass);
+  $("btnSaveCapture").disabled = !(state.imageBase64 && state.roadAllowed && state.selectedClasses.length > 0);
 }
 
 // ===== INDEXEDDB STORAGE (PERSISTEN DI BROWSER HP & DESKTOP, TANPA SERVER) =====
@@ -435,12 +511,14 @@ $("btnSaveCapture").addEventListener("click", async () => {
     const filename = `road_${stamp}_${now.getMilliseconds()}${ext}`;
     const mapsUrl = state.gps.lat !== null && state.gps.lon !== null ? `https://maps.google.com/?q=${state.gps.lat},${state.gps.lon}` : "";
 
+    const damageClassStr = state.selectedClasses.join(", ");
     const item = await dbAddCapture({
       filename,
       image_base64: state.imageBase64,
-      damage_class: state.selectedClass,
+      damage_class: damageClassStr,
+      damage_classes: [...state.selectedClasses],
       group_type: state.groupType,
-      heuristic_class: state.heuristic ? state.heuristic.sugClass : null,
+      heuristic_class: state.heuristic ? state.heuristic.detections.map((d) => d.cls).join(", ") : null,
       heuristic_conf: state.heuristic ? state.heuristic.conf : null,
       heuristic_reason: state.heuristic ? state.heuristic.reason : null,
       latitude: state.gps.lat,
@@ -473,7 +551,7 @@ $("btnSaveCapture").addEventListener("click", async () => {
 
 $("btnTakeAgain").addEventListener("click", () => {
   state.imageBase64 = null;
-  state.selectedClass = null;
+  state.selectedClasses = [];
   state.roadAllowed = false;
   state.heuristic = null;
   state.gps = { lat: null, lon: null, acc: null, source: "none" };
@@ -645,11 +723,21 @@ function dataUrlToUint8(dataUrl) {
 }
 
 // ===== EXPORT ZIP =====
+function getRowClasses(it) {
+  if (Array.isArray(it.damage_classes) && it.damage_classes.length) return it.damage_classes;
+  return String(it.damage_class || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function renderExportSummary() {
   const counts = { Dataset: 0, Pembanding: 0, D00: 0, D10: 0, D20: 0, D40: 0, "Tidak Ada Kerusakan": 0 };
   state.captures.forEach((it) => {
     counts[it.group_type] = (counts[it.group_type] || 0) + 1;
-    counts[it.damage_class] = (counts[it.damage_class] || 0) + 1;
+    getRowClasses(it).forEach((c) => {
+      counts[c] = (counts[c] || 0) + 1;
+    });
   });
   $("exportSummary").innerHTML = [
     ["Total Foto", state.captures.length],
@@ -679,10 +767,15 @@ $("btnExportZip").addEventListener("click", async () => {
     for (const r of rows) {
       entries.push({ name: `images/${r.filename}`, data: dataUrlToUint8(r.image_base64) });
       const stem = r.filename.replace(/\.[^.]+$/, "");
-      const clsId = CLASS_TO_ID[r.damage_class] ?? -1;
-      entries.push({ name: `labels/${stem}.txt`, data: `${clsId} ${r.damage_class}\n` });
+      const rowClasses = getRowClasses(r);
+      const lblText = rowClasses
+        .map((c) => `${CLASS_TO_ID[c] ?? -1} ${c}`)
+        .join("\n") + "\n";
+      entries.push({ name: `labels/${stem}.txt`, data: lblText });
 
-      countsCls[r.damage_class] = (countsCls[r.damage_class] || 0) + 1;
+      rowClasses.forEach((c) => {
+        countsCls[c] = (countsCls[c] || 0) + 1;
+      });
       countsGrp[r.group_type] = (countsGrp[r.group_type] || 0) + 1;
 
       const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
