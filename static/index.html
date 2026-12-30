@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pengambilan Citra &amp; Deteksi Kerusakan Jalan</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">Deteksi &amp; Data Uji Jalan</div>
+    <div id="topProgressBadge" class="badge-pill">0 / 20 foto</div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: AMBIL -->
+    <section id="tab-ambil" class="tab-panel active">
+      <div id="saveSuccessCard" class="card card-success hidden">
+        <h3>Data Berhasil Disimpan</h3>
+        <p id="saveSuccessInfo"></p>
+        <a id="saveSuccessMaps" href="#" target="_blank" rel="noopener" class="maps-link hidden">Buka Titik di Google Maps</a>
+        <button id="btnTakeAgain" type="button" class="btn btn-primary btn-xl">Ambil Gambar Lagi</button>
+      </div>
+
+      <div id="captureWorkflow">
+        <div class="card">
+          <h2 class="section-title">1. Ambil Citra Jalan</h2>
+          <div class="btn-grid-2">
+            <label class="btn btn-primary btn-lg" for="inputCamera">
+              Kamera Belakang
+              <input id="inputCamera" type="file" accept="image/*" capture="environment" class="sr-only" />
+            </label>
+            <label class="btn btn-secondary btn-lg" for="inputGallery">
+              Pilih dari Galeri
+              <input id="inputGallery" type="file" accept="image/*" class="sr-only" />
+            </label>
+          </div>
+          <div id="previewBox" class="preview-box hidden">
+            <img id="previewImg" alt="Pratinjau citra jalan" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h2 class="section-title">2. Lokasi GPS</h2>
+            <button id="btnRefreshGps" type="button" class="btn btn-sm btn-outline">Ambil GPS</button>
+          </div>
+          <div id="gpsStatusBox" class="info-box">
+            Belum ada koordinat. Mengambil foto kamera akan otomatis membaca GPS perangkat.
+          </div>
+          <div id="gpsDetails" class="gps-grid hidden">
+            <div><span class="lbl">Lintang:</span> <strong id="valLat">-</strong></div>
+            <div><span class="lbl">Bujur:</span> <strong id="valLon">-</strong></div>
+            <div><span class="lbl">Akurasi:</span> <strong id="valAcc">-</strong></div>
+            <div><span class="lbl">Sumber:</span> <strong id="valGpsSrc">-</strong></div>
+          </div>
+          <div id="gpsActionRow" class="capture-actions hidden">
+            <a id="gpsMapsLink" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline">Buka di Google Maps</a>
+            <button id="btnClearGps" type="button" class="btn btn-sm btn-outline">Hapus GPS</button>
+          </div>
+
+          <div id="manualGpsBox" class="manual-gps hidden">
+            <p class="warn-text">GPS tidak tersedia. Isi koordinat secara manual (akan ditandai <strong>Sumber: Manual</strong>):</p>
+            <div class="btn-grid-2">
+              <input id="manualLat" type="number" step="any" placeholder="Latitude (cth: -7.156)" class="input-field" />
+              <input id="manualLon" type="number" step="any" placeholder="Longitude (cth: 112.655)" class="input-field" />
+            </div>
+            <button id="btnApplyManualGps" type="button" class="btn btn-outline btn-full">Terapkan Koordinat Manual</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <h2 class="section-title">3. Deteksi &amp; Anotasi Kelas</h2>
+            <span id="modelModeBadge" class="badge-warn">Mode Heuristik</span>
+          </div>
+          <p id="modelHonestNote" class="note-text">
+            Model YOLOv5s terlatih belum dimuat. Saran kelas di bawah adalah analisis heuristik citra (bukan model AI terlatih) dan tanpa kotak simulasi acak.
+          </p>
+
+          <div id="roadGateBanner" class="alert hidden"></div>
+          <div id="heuristicBox" class="heuristic-box hidden"></div>
+
+          <div class="class-list" id="classButtons">
+            <button type="button" class="cls-btn" data-cls="D00">D00 — Retak Memanjang</button>
+            <button type="button" class="cls-btn" data-cls="D10">D10 — Retak Melintang</button>
+            <button type="button" class="cls-btn" data-cls="D20">D20 — Retak Kulit Buaya</button>
+            <button type="button" class="cls-btn" data-cls="D40">D40 — Lubang</button>
+            <button type="button" class="cls-btn cls-pembanding" data-cls="Tidak Ada Kerusakan">Tidak Ada Kerusakan (Masuk Pembanding)</button>
+          </div>
+
+          <div id="groupInfo" class="group-pill">Kelompok simpan: <strong id="selectedGroupText">Dataset</strong></div>
+          <button id="btnSaveCapture" type="button" class="btn btn-success btn-xl" disabled>Simpan ke Database</button>
+          <p id="saveErrorMsg" class="error-text hidden"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DAFTAR -->
+    <section id="tab-daftar" class="tab-panel">
+      <div class="card">
+        <h2 class="section-title">Progres Pengumpulan Data</h2>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <p id="progressLabel" class="progress-label">0 dari 20 foto terkumpul (boleh lebih dari 20)</p>
+        <div class="filter-row">
+          <button type="button" class="filter-btn active" data-filter="Semua">Semua</button>
+          <button type="button" class="filter-btn" data-filter="Dataset">Dataset</button>
+          <button type="button" class="filter-btn" data-filter="Pembanding">Pembanding</button>
+        </div>
+      </div>
+      <div id="captureList" class="capture-list"></div>
+    </section>
+
+    <!-- TAB 3: EKSPOR -->
+    <section id="tab-ekspor" class="tab-panel">
+      <div class="card">
+        <h2 class="section-title">Ringkasan &amp; Ekspor Dataset ZIP</h2>
+        <p class="note-text">
+          File ZIP berisi folder <code>images/</code>, <code>labels/</code> (kelas per citra), <code>metadata.csv</code> (koordinat, akurasi, waktu, tautan Maps), dan <code>README.txt</code>.
+        </p>
+        <div id="exportSummary" class="summary-grid"></div>
+        <button id="btnExportZip" type="button" class="btn btn-primary btn-xl">Unduh Dataset ZIP</button>
+        <p id="exportStatusMsg" class="info-box hidden"></p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button type="button" class="nav-btn active" data-tab="ambil">Ambil</button>
+    <button type="button" class="nav-btn" data-tab="daftar">Daftar</button>
+    <button type="button" class="nav-btn" data-tab="ekspor">Ekspor</button>
+  </nav>
+
+  <script src="./app.js"></script>
+</body>
+</html>
